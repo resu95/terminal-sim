@@ -1,0 +1,12 @@
+{
+  "name": "terminal-sim",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Terminal lernen: ein Terminal-Simulator im Browser (terminal.getclav.ch)",
+  "scripts": {
+    "test": "node --test",
+    "dev": "python3 -m http.server 8787 --directory public",
+    "deploy": "npx wrangler deploy"
+  }
+}

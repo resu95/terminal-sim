@@ -1,0 +1,14 @@
+// Cloudflare Workers with static assets: serves ./public as it is (ADR 0001).
+// No build step; `npx wrangler deploy` uploads the folder. _headers in ./public applies.
+{
+  "name": "terminal-sim",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "terminal.getclav.ch", "custom_domain": true }
+  ]
+}
