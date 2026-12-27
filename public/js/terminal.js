@@ -10,6 +10,9 @@ const SGR_CLASS = { 1: 'c-bold', 2: 'c-dim', 31: 'c-red', 32: 'c-green', 33: 'c-
 const GIT_WORDS = ['add', 'branch', 'checkout', 'commit', 'config', 'diff', 'init', 'log', 'merge', 'restore', 'rm', 'show', 'status', 'switch'];
 const MAX_NODES = 4000;
 
+// Looks of the terminal. The colours live in style.css under .term[data-theme="…"].
+export const THEMES = ['clav', 'paper', 'phosphor', 'amber', 'ocean'];
+
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -19,7 +22,8 @@ function el(tag, cls, text) {
 
 export class Terminal {
   // strings: UI texts in the current language (see i18n.js, key "term")
-  constructor(root, strings) {
+  // opts.theme: name of the look to start with, opts.onTheme(name): called when the user picks another
+  constructor(root, strings, opts = {}) {
     this.s = strings;
     this.sh = null;
     this.onCommand = null;
@@ -42,7 +46,28 @@ export class Terminal {
     dots.append(el('i'), el('i'), el('i'));
     dots.setAttribute('aria-hidden', 'true');
     this.title = el('span', 'term-title');
-    bar.append(dots, this.title);
+    this.onTheme = opts.onTheme || null;
+    this.themes = el('span', 'term-themes');
+    this.themes.setAttribute('role', 'group');
+    this.themes.setAttribute('aria-label', strings.themeLabel);
+    for (const name of THEMES) {
+      const b = el('button', 'term-theme');
+      b.type = 'button';
+      b.dataset.theme = name;
+      b.title = `${strings.themeLabel}: ${strings.themes[name]}`;
+      b.setAttribute('aria-label', b.title);
+      this.themes.append(b);
+    }
+    this.themes.addEventListener('click', (e) => {
+      const name = e.target.closest('button')?.dataset.theme;
+      if (!name) return;
+      this.setTheme(name);
+      if (this.onTheme) this.onTheme(name);
+    });
+    // keep the keyboard focus where it is when a look is picked with the mouse
+    this.themes.addEventListener('mousedown', (e) => e.preventDefault());
+    bar.append(dots, this.title, this.themes);
+    this.setTheme(opts.theme);
 
     this.body = el('div', 'term-body');
     this.screen = el('div', 'term-screen');
@@ -107,6 +132,12 @@ export class Terminal {
       pager: (title, text) => this.pager(title, text),
       edit: (opts) => this.nano(opts),
     };
+  }
+
+  setTheme(name) {
+    this.theme = THEMES.includes(name) ? name : THEMES[0];
+    this.root.dataset.theme = this.theme;
+    for (const b of this.themes.children) b.setAttribute('aria-pressed', String(b.dataset.theme === this.theme));
   }
 
   attach(shell) {

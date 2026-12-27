@@ -5,19 +5,7 @@ import assert from 'node:assert/strict';
 import { freshShell } from '../public/js/shell/world.js';
 import { UNITS } from '../public/js/content/index.js';
 import { makeCheck, checkGoals } from '../public/js/content/checks.js';
-
-// What gets typed into nano, and at password or other prompts, per unit and step.
-const NANO = {
-  'nano:0': ['Hello\n'],
-  'nano:2': ['Invitation\n\nDear friends\nWe are celebrating on 3 May from 6 pm in our garden.\n'],
-  'nano:3': ['Hello\nSecond line\n'],
-  'nano:4': ['Bread\nMilk\n'],
-  'script:0': ['#!/bin/bash\necho "Hello from the script"\n'],
-  'script:3': ['#!/bin/bash\necho "Hello $1, good to see you."\n'],
-  'script:5': ['#!/bin/bash\nfor f in *.sh; do\n  echo "Found: $f"\ndone\n'],
-  'script:6': ['#!/bin/bash\nif [ -f "$1" ]; then\n  echo "$1 exists."\nelse\n  echo "$1 is missing."\nfi\n'],
-};
-const INTERRUPT = { 'procs:2': true };
+import { EDITS, INTERRUPTS, replayIo, solutionLines, playStep, worldAt } from '../public/js/content/replay.js';
 
 const MISSIONS = {
   'm-note': { run: ['cd mira/travel/oslo', 'ls -a', 'cat .wifi.txt', 'cd'] },
@@ -37,32 +25,8 @@ const MISSIONS = {
   },
 };
 
-function makeIo() {
-  const io = {
-    columns: 80,
-    buffer: '',
-    edits: [],
-    interruptSleep: false,
-    write: (s) => { io.buffer += s; },
-    readLine: async () => 'x',
-    tick: async () => {},
-    clear: () => {},
-    pager: async (title, text) => { io.buffer += text; },
-    sleep: async () => {
-      if (io.interruptSleep) {
-        const { Interrupt } = await import('../public/js/shell/errors.js');
-        throw new Interrupt();
-      }
-    },
-    edit: async ({ name, save }) => {
-      if (io.edits.length) save(io.edits.shift(), name);
-    },
-  };
-  return io;
-}
-
 async function open(unit, lang) {
-  const io = makeIo();
+  const io = replayIo();
   const { sh, b, t } = freshShell({ io, lang });
   if (unit.setup) await unit.setup(b, t, sh);
   sh.status = 0;
@@ -94,9 +58,9 @@ for (const lang of ['de', 'en']) {
       }
       for (const [i, step] of unit.steps.entries()) {
         const key = `${unit.id}:${i}`;
-        io.edits = [...(NANO[key] || [])];
-        io.interruptSleep = !!INTERRUPT[key];
-        const lines = Array.isArray(step.sol) ? step.sol : step.sol[lang];
+        io.edits = [...(EDITS[key] || [])];
+        io.interruptSleep = !!INTERRUPTS[key];
+        const lines = solutionLines(step, lang);
         const before = makeCheck({ sh });
         let passedEarly = false;
         try {
@@ -111,6 +75,26 @@ for (const lang of ['de', 'en']) {
       }
     });
   }
+}
+
+// Stepping back rebuilds the world of an earlier step, stepping forward plays one solution.
+for (const lang of ['de', 'en']) {
+  test(`every step can be reached by going back and skipped forward (${lang})`, async () => {
+    for (const unit of UNITS.filter((u) => u.kind !== 'mission')) {
+      for (let k = 0; k < unit.steps.length; k++) {
+        const sh = await worldAt(unit, k, lang, replayIo());
+        let early = false;
+        try {
+          early = !!unit.steps[k].ok(makeCheck({ sh }));
+        } catch {
+          early = false;
+        }
+        assert.equal(early, false, `${unit.id} step ${k + 1} is open after going back to it`);
+        const played = await playStep(sh, unit, k, lang);
+        assert.ok(played.ok, `${unit.id} step ${k + 1} can be skipped`);
+      }
+    }
+  });
 }
 
 test('every text exists in both languages', () => {

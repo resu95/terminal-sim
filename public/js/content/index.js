@@ -23,3 +23,8 @@ export function nextUnit(id) {
   const i = UNITS.findIndex((u) => u.id === id);
   return i >= 0 && i + 1 < UNITS.length ? UNITS[i + 1] : null;
 }
+
+export function prevUnit(id) {
+  const i = UNITS.findIndex((u) => u.id === id);
+  return i > 0 ? UNITS[i - 1] : null;
+}

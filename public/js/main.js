@@ -2,8 +2,9 @@
 
 import { Terminal } from './terminal.js';
 import { UI } from './i18n.js';
-import { PARTS, UNITS, unitById, nextUnit } from './content/index.js';
+import { PARTS, UNITS, unitById, nextUnit, prevUnit } from './content/index.js';
 import { makeCheck, checkGoals } from './content/checks.js';
+import { playStep, worldAt } from './content/replay.js';
 import { freshShell, loadShell, silentIo } from './shell/world.js';
 
 const lang = document.documentElement.lang.startsWith('en') ? 'en' : 'de';
@@ -109,6 +110,16 @@ function frame(active) {
 let term = null;
 let current = null;
 
+function newTerminal(root) {
+  return new Terminal(root, T.term, {
+    theme: store.theme,
+    onTheme: (name) => {
+      store.theme = name;
+      saveStore();
+    },
+  });
+}
+
 function leaveView() {
   term = null;
   current = null;
@@ -202,7 +213,7 @@ function renderHome() {
 
 function resetAll() {
   if (!window.confirm(T.resetAllAsk)) return;
-  store = { done: {}, step: {}, sessions: {}, sandbox: null };
+  store = { done: {}, step: {}, sessions: {}, sandbox: null, theme: store.theme };
   saveStore();
   renderHome();
 }
@@ -242,7 +253,7 @@ async function renderUnit(id, fresh = false) {
   app.append(h('main', { class: 'work' }, guide, h('div', { class: 'work-term' }, termEl)));
 
   const session = await startShell(unit, fresh || !!store.done[unit.id] && !store.sessions[unit.id]);
-  term = new Terminal(termEl, T.term);
+  term = newTerminal(termEl);
   term.attach(session.sh);
   const state = { unit, guide, sh: session.sh, memo: session.memo, goals: session.goals, hint: 0, flash: false };
   current = state;
@@ -269,18 +280,91 @@ async function renderUnit(id, fresh = false) {
         if (i + 1 >= unit.steps.length) store.done[unit.id] = true;
       }
     }
-    store.sessions[unit.id] = { shell: state.sh.toJSON(), memo: state.memo, goals: state.goals, lang, at: Date.now() };
-    saveStore();
+    keepSession(state);
     drawGuide(state);
   };
   drawGuide(state);
-  if (window.matchMedia('(min-width: 860px)').matches) term.focus();
+  if (wide()) term.focus();
 }
 
-function guideHead(unit) {
+// Back and forward: through the tasks of a lesson, and on to the neighbouring unit at either end.
+function stepNav(state) {
+  const { unit } = state;
+  const lesson = unit.kind !== 'mission';
+  const i = lesson ? Math.min(store.step[unit.id] || 0, unit.steps.length) : 0;
+  const side = (label, arrowFirst, stepAction, stepTitle, other, unitTitle) => {
+    const content = arrowFirst ? ['‹ ', label] : [label, ' ›'];
+    if (stepAction) return h('button', { type: 'button', class: 'nav-btn', title: stepTitle, onclick: stepAction }, content);
+    if (other) return h('a', { class: 'nav-btn', href: `#/l/${other.id}`, title: fill(unitTitle, { t: other.title[L] }) }, content);
+    return h('button', { type: 'button', class: 'nav-btn', disabled: true }, content);
+  };
+  return h('nav', { class: 'step-nav', 'aria-label': T.navLabel },
+    side(T.navBack, true, lesson && i > 0 ? () => goBack(state) : null, T.navBackStep, prevUnit(unit.id), T.navBackUnit),
+    side(T.navNext, false, lesson && i < unit.steps.length ? () => goForward(state) : null, T.navNextStep, nextUnit(unit.id), T.navNextUnit));
+}
+
+function idle(state) {
+  return current === state && !state.moving && term && !term.busy && !term.closeOverlay;
+}
+
+function keepSession(state) {
+  store.sessions[state.unit.id] = { shell: state.sh.toJSON(), memo: state.memo, goals: state.goals, lang, at: Date.now() };
+  saveStore();
+}
+
+// One task back: the world is rebuilt as it was when that task began, so it can be solved again.
+async function goBack(state) {
+  if (!idle(state)) return;
+  state.moving = true;
+  const { unit } = state;
+  const k = Math.min(store.step[unit.id] || 0, unit.steps.length) - 1;
+  const sh = await worldAt(unit, k, lang, silentIo);
+  state.moving = false;
+  if (current !== state) return;
+  state.sh = sh;
+  state.memo = {};
+  state.hint = 0;
+  state.flash = false;
+  store.step[unit.id] = k;
+  term.clear();
+  term.note(fill(T.wentBack, { n: k + 1 }));
+  term.attach(sh);
+  keepSession(state);
+  drawGuide(state);
+  if (wide()) term.focus();
+}
+
+// One task forward without solving it: the model solution runs in the user's own world.
+async function goForward(state) {
+  if (!idle(state)) return;
+  state.moving = true;
+  const { unit } = state;
+  const i = store.step[unit.id] || 0;
+  const played = await playStep(state.sh, unit, i, lang);
+  // The user's world may have drifted too far for the solution to work: then take the model world.
+  const sh = played.ok ? state.sh : await worldAt(unit, i + 1, lang, silentIo);
+  state.moving = false;
+  if (current !== state) return;
+  state.sh = sh;
+  state.hint = 0;
+  state.flash = false;
+  store.step[unit.id] = i + 1;
+  if (i + 1 >= unit.steps.length) store.done[unit.id] = true;
+  term.note(fill(T.skipped, { n: i + 1 }));
+  for (const line of played.lines) term.note(`  $ ${line}`);
+  term.attach(sh);
+  keepSession(state);
+  drawGuide(state);
+  if (wide()) term.focus();
+}
+
+const wide = () => window.matchMedia('(min-width: 860px)').matches;
+
+function guideHead(state) {
+  const { unit } = state;
   const number = UNITS.filter((u) => u.kind !== 'mission').indexOf(unit) + 1;
   return [
-    h('a', { class: 'guide-back', href: '#/' }, '← ', T.back),
+    h('div', { class: 'guide-top' }, h('a', { class: 'guide-back', href: '#/' }, '← ', T.back), stepNav(state)),
     h('p', { class: 'guide-kicker' }, `${T.part} ${unit.part + 1} · ${unit.kind === 'mission' ? T.mission : `${T.lesson} ${number}`}`),
     h('h1', null, unit.title[L]),
   ];
@@ -322,7 +406,7 @@ function commandClicks(node) {
 function drawGuide(state) {
   const { unit, guide } = state;
   guide.textContent = '';
-  guide.append(...guideHead(unit));
+  guide.append(...guideHead(state));
   if (unit.kind === 'mission') drawMission(state);
   else drawLesson(state);
   guide.scrollTop = 0;
@@ -426,7 +510,7 @@ function renderSandbox(fresh = false) {
     }
   }
   if (!sh) sh = freshShell({ io: silentIo, lang }).sh;
-  term = new Terminal(termEl, T.term);
+  term = newTerminal(termEl);
   term.attach(sh);
   term.note(T.welcomeSandbox);
   const state = { sandbox: true };
@@ -436,7 +520,7 @@ function renderSandbox(fresh = false) {
     store.sandbox = sh.toJSON();
     saveStore();
   };
-  if (window.matchMedia('(min-width: 860px)').matches) term.focus();
+  if (wide()) term.focus();
 }
 
 // ---------- routing ----------
